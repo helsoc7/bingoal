@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  --color-club-50: #eff6ff;
+  --color-club-100: #dbeafe;
+  --color-club-200: #bfdbfe;
+  --color-club-300: #93c5fd;
+  --color-club-400: #60a5fa;
+  --color-club-500: #3b82f6;
+  --color-club-600: #2563eb;
+  --color-club-700: #1d4ed8;
+  --color-club-800: #1e40af;
+  --color-club-900: #1e3a8a;
+  --color-club-950: #172554;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  background-color: #f4f7fc;
+  color: var(--color-club-950);
+  font-family: var(--font-sans);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+@layer components {
+  .input {
+    width: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-slate-200);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9375rem;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .input:focus {
+    border-color: var(--color-club-500);
+    box-shadow: 0 0 0 3px var(--color-club-100);
+  }
+}
