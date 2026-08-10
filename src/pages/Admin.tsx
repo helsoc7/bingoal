@@ -426,12 +426,14 @@ function PoolManager() {
     } else {
       const { data: existing } = await supabase
         .from("bingo_entries")
-        .select("position, status")
+        .select("position, status, is_custom")
         .eq("user_id", newTarget);
       const rows = existing ?? [];
       const used = new Set(rows.map((e) => e.position));
 
       let position = -1;
+      // 1. Eine wirklich leere Position (sollte nach dem ersten Auslosen
+      //    normalerweise nicht mehr vorkommen).
       for (let i = 0; i < SLOT_COUNT; i++) {
         if (!used.has(i)) {
           position = i;
@@ -439,8 +441,22 @@ function PoolManager() {
         }
       }
       if (position === -1) {
-        const openSlot = rows.find((e) => e.status === "open");
-        position = openSlot ? openSlot.position : -1;
+        // 2. Bevorzugt ein noch unangetastetes (Pool-)Feld, niedrigste
+        //    Position zuerst — dadurch rutscht jede weitere individuelle
+        //    Challenge automatisch auf das nächste Feld, statt immer
+        //    dasselbe (bereits individuelle) Feld zu überschreiben.
+        const untouchedOpen = rows
+          .filter((e) => e.status === "open" && !e.is_custom)
+          .sort((a, b) => a.position - b.position)[0];
+        if (untouchedOpen) {
+          position = untouchedOpen.position;
+        } else {
+          // 3. Sonst irgendein offenes Feld, niedrigste Position zuerst.
+          const anyOpen = rows
+            .filter((e) => e.status === "open")
+            .sort((a, b) => a.position - b.position)[0];
+          position = anyOpen ? anyOpen.position : -1;
+        }
       }
 
       if (position === -1) {
