@@ -1,5 +1,6 @@
 import { NavLink } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import Avatar from "./Avatar";
 
 export default function Navbar() {
   const { profile, signOut } = useAuth();
@@ -25,6 +26,18 @@ export default function Navbar() {
             >
               Mein Board
             </NavLink>
+            <NavLink
+              to="/team"
+              className={({ isActive }) =>
+                `px-3 py-1.5 rounded-lg transition-colors ${
+                  isActive
+                    ? "bg-club-50 text-club-800"
+                    : "text-slate-500 hover:text-club-700"
+                }`
+              }
+            >
+              Team
+            </NavLink>
             {profile?.is_admin && (
               <NavLink
                 to="/admin"
@@ -43,7 +56,15 @@ export default function Navbar() {
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="hidden sm:inline text-sm text-slate-500">{profile?.name}</span>
+          <NavLink
+            to="/profile"
+            className="flex items-center gap-2 group"
+          >
+            <span className="hidden sm:inline text-sm text-slate-500 group-hover:text-club-700 transition-colors">
+              {profile?.name}
+            </span>
+            <Avatar url={profile?.avatar_url} name={profile?.name ?? "?"} size="sm" />
+          </NavLink>
           <button
             onClick={() => void signOut()}
             className="text-sm font-medium text-slate-500 hover:text-red-600 transition-colors cursor-pointer"

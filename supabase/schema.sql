@@ -18,7 +18,13 @@ create table public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   name text not null,
   is_admin boolean not null default false,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  avatar_url text,
+  position text check (position in ('Torwart', 'Abwehr', 'Mittelfeld', 'Sturm', 'Flexibel')),
+  jersey_number int check (jersey_number is null or (jersey_number >= 1 and jersey_number <= 99)),
+  preferred_foot text check (preferred_foot in ('links', 'rechts', 'beidfuessig')),
+  birth_date date,
+  bio text
 );
 
 -- Der Pool, aus dem Boards gezogen werden. Admins verwalten diese Liste,
@@ -47,7 +53,10 @@ create table public.bingo_entries (
   submitted_at timestamptz,
   decided_at timestamptz,
   decided_by uuid references public.profiles (id),
-  unique (user_id, position)
+  -- deferrable, damit Admins zwei Felder in einem Rutsch tauschen bzw. ein
+  -- ganzes Board mischen können, ohne dass eine kurzzeitige doppelte
+  -- Position (während des Tauschs) einen Fehler auslöst.
+  unique (user_id, position) deferrable initially deferred
 );
 
 -- ----------------------------------------------------------------------------
@@ -167,6 +176,118 @@ $$ language plpgsql security definer set search_path = public;
 
 grant execute on function public.reroll_slot(uuid, int) to authenticated;
 
+-- Admin-RPC: zwei Felder eines Mitglieds tauschen (Umsortieren per Drag&Drop
+-- oder Pfeil-Buttons). Funktioniert dank deferrable Constraint oben auch
+-- dann, wenn beide Felder bereits belegt sind. IDs werden vorab eingelesen
+-- und die Updates darüber (nicht über die Position) ausgeführt — sonst
+-- würde die zweite Update-Anweisung nach der ersten versehentlich beide
+-- Zeilen treffen (beide hätten kurzzeitig dieselbe Position).
+create or replace function public.swap_positions(target_user uuid, pos_a int, pos_b int)
+returns void as $$
+declare
+  id_a uuid;
+  id_b uuid;
+begin
+  if not exists (select 1 from public.profiles where id = auth.uid() and is_admin) then
+    raise exception 'admins only';
+  end if;
+
+  if pos_a = pos_b then
+    return;
+  end if;
+
+  select id into id_a from public.bingo_entries where user_id = target_user and position = pos_a;
+  select id into id_b from public.bingo_entries where user_id = target_user and position = pos_b;
+
+  if id_a is not null then
+    update public.bingo_entries set position = pos_b where id = id_a;
+  end if;
+  if id_b is not null then
+    update public.bingo_entries set position = pos_a where id = id_b;
+  end if;
+end;
+$$ language plpgsql security definer set search_path = public;
+
+grant execute on function public.swap_positions(uuid, int, int) to authenticated;
+
+-- Admin-RPC: die Positionen aller Felder eines Mitglieds zufällig neu
+-- mischen (Titel/Status/individuell-Flag bleiben unverändert, nur die
+-- Anordnung im Raster ändert sich).
+create or replace function public.shuffle_board(target_user uuid)
+returns void as $$
+declare
+  ids uuid[];
+  shuffled_positions int[];
+  i int;
+begin
+  if not exists (select 1 from public.profiles where id = auth.uid() and is_admin) then
+    raise exception 'admins only';
+  end if;
+
+  select array_agg(id order by position) into ids
+  from public.bingo_entries
+  where user_id = target_user;
+
+  if ids is null or array_length(ids, 1) = 0 then
+    return;
+  end if;
+
+  select array_agg(pos) into shuffled_positions
+  from (
+    select position as pos
+    from public.bingo_entries
+    where user_id = target_user
+    order by random()
+  ) sub;
+
+  for i in 1..array_length(ids, 1) loop
+    update public.bingo_entries set position = shuffled_positions[i] where id = ids[i];
+  end loop;
+end;
+$$ language plpgsql security definer set search_path = public;
+
+grant execute on function public.shuffle_board(uuid) to authenticated;
+
+-- Admin-RPC: eine individuelle Sonder-Challenge für ein Feld setzen (legt
+-- das Feld an, falls es noch leer ist, oder überschreibt es). Bewusst kein
+-- "insert ... on conflict" (upsert), weil Postgres das bei einer deferrable
+-- Unique-Constraint nicht erlaubt (siehe swap_positions oben) — stattdessen
+-- explizit prüfen und je nachdem update oder insert ausführen.
+create or replace function public.set_custom_challenge(
+  target_user uuid,
+  target_position int,
+  new_title text,
+  new_description text
+)
+returns void as $$
+begin
+  if not exists (select 1 from public.profiles where id = auth.uid() and is_admin) then
+    raise exception 'admins only';
+  end if;
+
+  if exists (
+    select 1 from public.bingo_entries
+    where user_id = target_user and position = target_position
+  ) then
+    update public.bingo_entries
+    set title = new_title,
+        description = new_description,
+        is_custom = true,
+        pool_item_id = null,
+        status = 'open',
+        submitted_at = null,
+        decided_at = null,
+        decided_by = null
+    where user_id = target_user and position = target_position;
+  else
+    insert into public.bingo_entries (user_id, position, title, description, is_custom, pool_item_id, status)
+    values (target_user, target_position, new_title, new_description, true, null, 'open');
+  end if;
+end;
+$$ language plpgsql security definer set search_path = public;
+
+grant execute on function public.set_custom_challenge(uuid, int, text, text) to authenticated;
+
 -- ----------------------------------------------------------------------------
 -- 3. Statusübergänge absichern
 -- ----------------------------------------------------------------------------
@@ -271,16 +392,17 @@ create policy "pool_delete_admin"
   using (exists (select 1 from public.profiles where id = auth.uid() and is_admin));
 
 -- bingo_entries: eigene Einträge oder alle (Admin) lesen/aktualisieren.
+-- Alle angemeldeten Mitglieder dürfen alle Boards lesen (Team-Bereich: man
+-- sieht die Boards der anderen und kann sich deren Profil ansehen).
+-- Ändern dürfen weiterhin nur der Eigentümer (eigenes Feld einreichen) oder
+-- Admins (freigeben/ablehnen/individuell setzen) — siehe Update-Policy unten.
 -- Insert läuft normalerweise über die Auslosungs-Funktionen oben (security
 -- definer, umgeht RLS) — die Insert-Policy hier deckt nur den Sonderfall ab,
 -- dass ein Admin ein bislang leeres Feld direkt mit einer individuellen
 -- Challenge befüllt (Upsert aus dem Mitglieder-Bereich der App).
-create policy "entries_select_own_or_admin"
+create policy "entries_select_authenticated"
   on public.bingo_entries for select
-  using (
-    auth.uid() = user_id
-    or exists (select 1 from public.profiles where id = auth.uid() and is_admin)
-  );
+  using (auth.role() = 'authenticated');
 
 create policy "entries_update_own_or_admin"
   on public.bingo_entries for update
@@ -294,7 +416,35 @@ create policy "entries_insert_admin"
   with check (exists (select 1 from public.profiles where id = auth.uid() and is_admin));
 
 -- ----------------------------------------------------------------------------
--- 5. Ersten Admin setzen
+-- 5. Avatar-Storage
+-- ----------------------------------------------------------------------------
+-- Öffentlicher Bucket für Profilbilder. Jeder darf nur eine Datei in seinem
+-- eigenen Ordner (Pfad beginnt mit der eigenen user_id) hochladen/ändern/
+-- löschen; lesen darf jeder (auch ohne Login — praktisch, da Profilbilder
+-- direkt per <img src="..."> ohne zusätzlichen Auth-Header geladen werden).
+
+insert into storage.buckets (id, name, public)
+values ('avatars', 'avatars', true)
+on conflict (id) do nothing;
+
+create policy "avatar_read_public"
+  on storage.objects for select
+  using (bucket_id = 'avatars');
+
+create policy "avatar_insert_own"
+  on storage.objects for insert
+  with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+create policy "avatar_update_own"
+  on storage.objects for update
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+create policy "avatar_delete_own"
+  on storage.objects for delete
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- ----------------------------------------------------------------------------
+-- 6. Ersten Admin setzen
 -- ----------------------------------------------------------------------------
 -- Nachdem sich der erste Nutzer über die App registriert hat, hier einmalig
 -- ausführen (E-Mail anpassen), um ihn zum Admin zu machen:
@@ -303,7 +453,7 @@ create policy "entries_insert_admin"
 -- where id = (select id from auth.users where email = 'admin@example.com');
 
 -- ----------------------------------------------------------------------------
--- 6. Beispiel-Pool (optional, siehe auch supabase/seed_pool.sql)
+-- 7. Beispiel-Pool (optional, siehe auch supabase/seed_pool.sql)
 -- ----------------------------------------------------------------------------
 -- insert into public.challenge_pool (title, description) values
 --   ('Hattrick geschossen', 'Drei Tore in einem Pflichtspiel erzielt.'),

@@ -4,6 +4,9 @@ import { RequireAuth, RequireAdmin, RedirectIfAuthed } from "./components/Protec
 import Navbar from "./components/Navbar";
 import Login from "./pages/Login";
 import Board from "./pages/Board";
+import Team from "./pages/Team";
+import TeamMemberProfile from "./pages/TeamMemberProfile";
+import Profile from "./pages/Profile";
 import Admin from "./pages/Admin";
 
 function AppShell() {
@@ -25,6 +28,30 @@ function AppShell() {
           element={
             <RequireAuth>
               <Board />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/team"
+          element={
+            <RequireAuth>
+              <Team />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/team/:userId"
+          element={
+            <RequireAuth>
+              <TeamMemberProfile />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/profile"
+          element={
+            <RequireAuth>
+              <Profile />
             </RequireAuth>
           }
         />

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
 import Modal from "../components/Modal";
+import Avatar from "../components/Avatar";
+import { GRID_SIZE } from "../lib/bingo";
 import type {
   BingoEntry,
   ChallengePoolItem,
@@ -9,14 +11,34 @@ import type {
   PendingReviewRow,
   Profile,
 } from "../types";
+import type { DragEvent } from "react";
 
-type Tab = "pending" | "approved" | "pool" | "members";
+type Tab = "pending" | "approved" | "overview" | "pool" | "members";
 
 const SLOT_COUNT = 16;
+
+function neighborPosition(
+  pos: number,
+  dir: "up" | "down" | "left" | "right",
+): number | null {
+  const row = Math.floor(pos / GRID_SIZE);
+  const col = pos % GRID_SIZE;
+  if (dir === "up") return row > 0 ? pos - GRID_SIZE : null;
+  if (dir === "down") return row < GRID_SIZE - 1 ? pos + GRID_SIZE : null;
+  if (dir === "left") return col > 0 ? pos - 1 : null;
+  return col < GRID_SIZE - 1 ? pos + 1 : null;
+}
 
 export default function Admin() {
   const [tab, setTab] = useState<Tab>("pending");
   const [bannerRefreshKey, setBannerRefreshKey] = useState(0);
+  const [focusMemberId, setFocusMemberId] = useState<string | null>(null);
+
+  function goToMember(id: string) {
+    setFocusMemberId(id);
+    setTab("members");
+    setBannerRefreshKey((k) => k + 1);
+  }
 
   return (
     <div className="flex-1 max-w-3xl w-full mx-auto px-4 py-6 sm:py-10">
@@ -35,6 +57,7 @@ export default function Admin() {
           [
             ["pending", "Freigaben"],
             ["approved", "Freigegeben"],
+            ["overview", "Übersicht"],
             ["pool", "Pool"],
             ["members", "Mitglieder"],
           ] as [Tab, string][]
@@ -58,8 +81,11 @@ export default function Admin() {
 
       {tab === "pending" && <ReviewQueue status="pending" />}
       {tab === "approved" && <ReviewQueue status="approved" />}
+      {tab === "overview" && <OverviewTab onSelectMember={goToMember} />}
       {tab === "pool" && <PoolManager />}
-      {tab === "members" && <MembersManager />}
+      {tab === "members" && (
+        <MembersManager expandedId={focusMemberId} onExpandedChange={setFocusMemberId} />
+      )}
     </div>
   );
 }
@@ -141,6 +167,129 @@ function AdminBanner({
           Pool hat nur {poolCount} Challenges (empfohlen: mind. {SLOT_COUNT})
         </div>
       )}
+    </div>
+  );
+}
+
+function OverviewTab({ onSelectMember }: { onSelectMember: (id: string) => void }) {
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [entries, setEntries] = useState<BingoEntry[]>([]);
+  const [pool, setPool] = useState<ChallengePoolItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function load() {
+    setLoading(true);
+    const [{ data: profileData }, { data: entryData }, { data: poolData }] = await Promise.all([
+      supabase.from("profiles").select("*").order("name", { ascending: true }),
+      supabase.from("bingo_entries").select("*"),
+      supabase.from("challenge_pool").select("*").order("created_at", { ascending: true }),
+    ]);
+    setProfiles((profileData as Profile[]) ?? []);
+    setEntries((entryData as BingoEntry[]) ?? []);
+    setPool((poolData as ChallengePoolItem[]) ?? []);
+    setLoading(false);
+  }
+
+  if (loading) return <p className="text-slate-400">Lade…</p>;
+
+  const entriesByUser = new Map<string, BingoEntry[]>();
+  for (const e of entries) {
+    const list = entriesByUser.get(e.user_id) ?? [];
+    list.push(e);
+    entriesByUser.set(e.user_id, list);
+  }
+
+  const poolUsage = new Map<string, number>();
+  for (const e of entries) {
+    if (e.pool_item_id) poolUsage.set(e.pool_item_id, (poolUsage.get(e.pool_item_id) ?? 0) + 1);
+  }
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h2 className="text-sm font-semibold text-club-950 mb-3">Alle Boards</h2>
+        {profiles.length === 0 ? (
+          <p className="text-sm text-slate-400">Noch keine Mitglieder.</p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {profiles.map((p) => {
+              const list = entriesByUser.get(p.id) ?? [];
+              const byPos = new Map(list.map((e) => [e.position, e]));
+              const approved = list.filter((e) => e.status === "approved").length;
+              const customCount = list.filter((e) => e.is_custom).length;
+
+              return (
+                <button
+                  key={p.id}
+                  onClick={() => onSelectMember(p.id)}
+                  className="bg-white rounded-xl border border-slate-200 hover:border-club-300 hover:shadow-md p-3 flex items-center gap-3 text-left transition-all cursor-pointer"
+                >
+                  <Avatar url={p.avatar_url} name={p.name} size="sm" />
+                  <div className="grid grid-cols-4 gap-0.5 shrink-0">
+                    {Array.from({ length: SLOT_COUNT }, (_, pos) => {
+                      const e = byPos.get(pos);
+                      const cls = !e
+                        ? "bg-slate-50 border border-dashed border-slate-200"
+                        : e.status === "approved"
+                          ? "bg-gradient-to-br from-club-600 to-club-900"
+                          : e.status === "pending"
+                            ? "bg-club-300"
+                            : e.status === "rejected"
+                              ? "bg-white border border-dashed border-slate-300"
+                              : "bg-white border border-club-100";
+                      return (
+                        <div
+                          key={pos}
+                          title={e ? `${e.title} — ${STATUS_LABEL[e.status]}` : "leer"}
+                          className={`w-3.5 h-3.5 rounded-sm ${cls}`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-semibold text-club-950 truncate text-sm">
+                      {p.name}
+                      {p.is_admin && (
+                        <span className="ml-1.5 text-[10px] text-club-600 font-medium align-middle">
+                          Admin
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {approved}/{list.length} freigegeben · {customCount} individuell
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <h2 className="text-sm font-semibold text-club-950 mb-3">Alle Challenges im Pool</h2>
+        {pool.length === 0 ? (
+          <p className="text-sm text-slate-400">Noch keine Challenges im Pool.</p>
+        ) : (
+          <ul className="space-y-2">
+            {pool.map((item) => (
+              <li
+                key={item.id}
+                className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex items-center justify-between gap-3"
+              >
+                <span className="text-sm text-club-950 truncate">{item.title}</span>
+                <span className="shrink-0 text-xs font-semibold text-club-600 bg-club-50 px-2 py-0.5 rounded-full">
+                  {poolUsage.get(item.id) ?? 0}× vergeben
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }
@@ -298,21 +447,12 @@ function PoolManager() {
         errorMessage =
           "Dieses Mitglied hat kein freies oder offenes Feld mehr. Bitte im Mitglieder-Tab gezielt ein Feld überschreiben.";
       } else {
-        const { error } = await supabase.from("bingo_entries").upsert(
-          {
-            user_id: newTarget,
-            position,
-            title: newTitle.trim(),
-            description: newDesc.trim() || null,
-            is_custom: true,
-            pool_item_id: null,
-            status: "open",
-            submitted_at: null,
-            decided_at: null,
-            decided_by: null,
-          },
-          { onConflict: "user_id,position" },
-        );
+        const { error } = await supabase.rpc("set_custom_challenge", {
+          target_user: newTarget,
+          target_position: position,
+          new_title: newTitle.trim(),
+          new_description: newDesc.trim() || null,
+        });
         errorMessage = error?.message ?? null;
       }
     }
@@ -469,11 +609,16 @@ function PoolManager() {
   );
 }
 
-function MembersManager() {
+function MembersManager({
+  expandedId,
+  onExpandedChange,
+}: {
+  expandedId: string | null;
+  onExpandedChange: (id: string | null) => void;
+}) {
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
 
   useEffect(() => {
     void load();
@@ -515,16 +660,19 @@ function MembersManager() {
       {members.map((m) => (
         <div key={m.id} className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="p-4 flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <p className="font-semibold text-club-950 truncate">
-                {m.name}
-                {m.is_admin && (
-                  <span className="ml-2 text-xs text-club-600 font-medium align-middle">
-                    Admin
-                  </span>
-                )}
-              </p>
-              <p className="text-sm text-slate-500">{m.filledCount} / {SLOT_COUNT} Felder befüllt</p>
+            <div className="min-w-0 flex items-center gap-3">
+              <Avatar url={m.avatar_url} name={m.name} size="sm" />
+              <div className="min-w-0">
+                <p className="font-semibold text-club-950 truncate">
+                  {m.name}
+                  {m.is_admin && (
+                    <span className="ml-2 text-xs text-club-600 font-medium align-middle">
+                      Admin
+                    </span>
+                  )}
+                </p>
+                <p className="text-sm text-slate-500">{m.filledCount} / {SLOT_COUNT} Felder befüllt</p>
+              </div>
             </div>
             <div className="flex gap-2 shrink-0">
               {m.filledCount < SLOT_COUNT && (
@@ -537,14 +685,14 @@ function MembersManager() {
                 </button>
               )}
               <button
-                onClick={() => setExpanded(expanded === m.id ? null : m.id)}
+                onClick={() => onExpandedChange(expandedId === m.id ? null : m.id)}
                 className="rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-3 py-1.5 transition-colors cursor-pointer"
               >
-                {expanded === m.id ? "Schließen" : "Board anzeigen"}
+                {expandedId === m.id ? "Schließen" : "Board anzeigen"}
               </button>
             </div>
           </div>
-          {expanded === m.id && <MemberBoardDetail userId={m.id} onChanged={load} />}
+          {expandedId === m.id && <MemberBoardDetail userId={m.id} onChanged={load} />}
         </div>
       ))}
     </div>
@@ -618,26 +766,56 @@ function MemberBoardDetail({
     if (!customTitle.trim()) return;
     if (!confirmOverwrite(byPosition.get(position))) return;
     setBusy(true);
-    const { error } = await supabase.from("bingo_entries").upsert(
-      {
-        user_id: userId,
-        position,
-        title: customTitle.trim(),
-        description: customDesc.trim() || null,
-        is_custom: true,
-        pool_item_id: null,
-        status: "open",
-        submitted_at: null,
-        decided_at: null,
-        decided_by: null,
-      },
-      { onConflict: "user_id,position" },
-    );
+    const { error } = await supabase.rpc("set_custom_challenge", {
+      target_user: userId,
+      target_position: position,
+      new_title: customTitle.trim(),
+      new_description: customDesc.trim() || null,
+    });
     if (error) alert(error.message);
     await load();
     onChanged();
     setBusy(false);
     setSelectedPos(null);
+  }
+
+  // Vertauscht/verschiebt nur die Position zweier Felder — Titel, Status und
+  // Fortschritt bleiben dabei unangetastet, deshalb ohne Bestätigungsdialog.
+  async function swapPositions(fromPos: number, toPos: number) {
+    if (fromPos === toPos) return;
+    setBusy(true);
+    const { error } = await supabase.rpc("swap_positions", {
+      target_user: userId,
+      pos_a: fromPos,
+      pos_b: toPos,
+    });
+    if (error) alert(error.message);
+    await load();
+    onChanged();
+    setBusy(false);
+  }
+
+  async function moveSelected(dir: "up" | "down" | "left" | "right") {
+    if (selectedPos === null) return;
+    const target = neighborPosition(selectedPos, dir);
+    if (target === null) return;
+    await swapPositions(selectedPos, target);
+    setSelectedPos(target);
+  }
+
+  async function shuffleBoard() {
+    if (
+      !confirm(
+        "Alle Felder dieses Mitglieds neu anordnen? Titel und Fortschritt bleiben erhalten, nur die Position im Raster ändert sich.",
+      )
+    )
+      return;
+    setBusy(true);
+    const { error } = await supabase.rpc("shuffle_board", { target_user: userId });
+    if (error) alert(error.message);
+    await load();
+    onChanged();
+    setBusy(false);
   }
 
   if (loading) return <p className="p-4 text-sm text-slate-400">Lade Board…</p>;
@@ -646,16 +824,30 @@ function MemberBoardDetail({
 
   return (
     <div className="border-t border-slate-100 p-4 bg-slate-50/50">
-      <p className="text-xs text-slate-500 mb-3">
-        {customCount} individuell · {poolCount} aus dem Pool
+      <div className="flex items-center justify-between gap-3 mb-1">
+        <p className="text-xs text-slate-500">
+          {customCount} individuell · {poolCount} aus dem Pool
+        </p>
+        <button
+          disabled={busy || entries.length < 2}
+          onClick={shuffleBoard}
+          className="text-xs font-semibold text-club-700 hover:text-club-800 cursor-pointer disabled:opacity-50"
+        >
+          🔀 Positionen mischen
+        </button>
+      </div>
+      <p className="text-xs text-slate-400 mb-3">
+        Felder lassen sich per Drag &amp; Drop verschieben.
       </p>
 
       <div className="grid grid-cols-4 gap-2">
         {Array.from({ length: SLOT_COUNT }, (_, position) => (
           <AdminBoardCell
             key={position}
+            position={position}
             entry={byPosition.get(position)}
             onClick={() => openSlot(position)}
+            onDropSwap={swapPositions}
           />
         ))}
       </div>
@@ -713,6 +905,37 @@ function MemberBoardDetail({
               Schließen
             </button>
           </div>
+
+          <div className="mt-5 pt-4 border-t border-slate-100">
+            <p className="text-xs text-slate-400 mb-2">Feld verschieben</p>
+            <div className="grid grid-cols-3 gap-1 w-fit">
+              <span />
+              <ArrowButton
+                direction="up"
+                disabled={busy || neighborPosition(selectedPos, "up") === null}
+                onClick={() => moveSelected("up")}
+              />
+              <span />
+              <ArrowButton
+                direction="left"
+                disabled={busy || neighborPosition(selectedPos, "left") === null}
+                onClick={() => moveSelected("left")}
+              />
+              <span className="w-8 h-8" />
+              <ArrowButton
+                direction="right"
+                disabled={busy || neighborPosition(selectedPos, "right") === null}
+                onClick={() => moveSelected("right")}
+              />
+              <span />
+              <ArrowButton
+                direction="down"
+                disabled={busy || neighborPosition(selectedPos, "down") === null}
+                onClick={() => moveSelected("down")}
+              />
+              <span />
+            </div>
+          </div>
         </Modal>
       )}
     </div>
@@ -720,17 +943,48 @@ function MemberBoardDetail({
 }
 
 function AdminBoardCell({
+  position,
   entry,
   onClick,
+  onDropSwap,
 }: {
+  position: number;
   entry: BingoEntry | undefined;
   onClick: () => void;
+  onDropSwap: (fromPos: number, toPos: number) => void;
 }) {
+  const [dragOver, setDragOver] = useState(false);
+
+  function handleDragStart(e: DragEvent<HTMLButtonElement>) {
+    e.dataTransfer.setData("text/plain", String(position));
+    e.dataTransfer.effectAllowed = "move";
+  }
+
+  function handleDragOver(e: DragEvent<HTMLButtonElement>) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  }
+
+  function handleDrop(e: DragEvent<HTMLButtonElement>) {
+    e.preventDefault();
+    setDragOver(false);
+    const fromPos = Number(e.dataTransfer.getData("text/plain"));
+    if (!Number.isNaN(fromPos) && fromPos !== position) {
+      onDropSwap(fromPos, position);
+    }
+  }
+
+  const dragOverCls = dragOver ? "ring-2 ring-club-500" : "";
+
   if (!entry) {
     return (
       <button
         onClick={onClick}
-        className="aspect-square rounded-xl border border-dashed border-slate-200 bg-white hover:border-club-300 flex items-center justify-center text-center p-2 transition-colors cursor-pointer"
+        onDragOver={handleDragOver}
+        onDragEnter={() => setDragOver(true)}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={handleDrop}
+        className={`aspect-square rounded-xl border border-dashed border-slate-200 bg-white hover:border-club-300 flex items-center justify-center text-center p-2 transition-colors cursor-pointer ${dragOverCls}`}
       >
         <span className="text-slate-300 text-xs">leer</span>
       </button>
@@ -747,8 +1001,14 @@ function AdminBoardCell({
 
   return (
     <button
+      draggable
+      onDragStart={handleDragStart}
+      onDragOver={handleDragOver}
+      onDragEnter={() => setDragOver(true)}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={handleDrop}
       onClick={onClick}
-      className={`relative aspect-square rounded-xl border p-2 flex flex-col items-center justify-center text-center gap-1 transition-all hover:shadow-md hover:-translate-y-0.5 cursor-pointer ${statusStyles[entry.status]}`}
+      className={`relative aspect-square rounded-xl border p-2 flex flex-col items-center justify-center text-center gap-1 transition-all hover:shadow-md hover:-translate-y-0.5 cursor-grab active:cursor-grabbing ${statusStyles[entry.status]} ${dragOverCls}`}
     >
       <span
         className={`absolute top-1.5 right-1.5 text-[8px] font-bold tracking-wide px-1.5 py-0.5 rounded-full ${
@@ -770,6 +1030,39 @@ function AdminBoardCell({
       >
         {entry.title}
       </span>
+    </button>
+  );
+}
+
+function ArrowButton({
+  direction,
+  disabled,
+  onClick,
+}: {
+  direction: "up" | "down" | "left" | "right";
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  const rotation = {
+    up: "rotate-0",
+    right: "rotate-90",
+    down: "rotate-180",
+    left: "-rotate-90",
+  }[direction];
+
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer"
+    >
+      <svg className={`w-4 h-4 text-slate-600 ${rotation}`} viewBox="0 0 20 20" fill="currentColor">
+        <path
+          fillRule="evenodd"
+          d="M10 3a1 1 0 01.7.3l5 5a1 1 0 01-1.4 1.4L11 6.4V16a1 1 0 11-2 0V6.4L5.7 9.7a1 1 0 01-1.4-1.4l5-5A1 1 0 0110 3z"
+          clipRule="evenodd"
+        />
+      </svg>
     </button>
   );
 }

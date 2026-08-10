@@ -44,6 +44,12 @@ Läuft als **PWA** — kein App Store, keine Freigabe nötig. Einfach im Safari
 > 20 Beispiel-Challenges und lost bestehenden Mitgliedern sofort ein Board
 > aus. `schema.sql` und `seed_pool.sql` müssen dann **nicht** zusätzlich
 > ausgeführt werden.
+>
+> Läuft dein Projekt schon mit dem Pool-Modell, aber noch ohne Team-Bereich
+> oder mit strengerem Reroll? Dann zusätzlich
+> [`003_reroll_any_status.sql`](supabase/migrations/003_reroll_any_status.sql)
+> und [`004_team_visibility.sql`](supabase/migrations/004_team_visibility.sql)
+> ausführen (beide sicher mehrfach ausführbar).
 
 ## 2. Lokal starten
 
@@ -93,7 +99,10 @@ Am einfachsten mit [Vercel](https://vercel.com):
   Boards, kann fehlende Felder nachträglich auslosen ("Board auslosen"),
   einzelne noch offene/abgelehnte Felder neu auslosen ("Neu auslosen"), oder
   ein Feld mit einer **individuellen Sonder-Challenge** überschreiben, die
-  nur für dieses eine Mitglied gilt ("Individuell setzen").
+  nur für dieses eine Mitglied gilt ("Individuell setzen"). Felder lassen
+  sich außerdem per Drag & Drop oder über Pfeil-Buttons im Bearbeiten-Dialog
+  auf dem Board verschieben, und "🔀 Positionen mischen" ordnet das ganze
+  Board eines Mitglieds neu an (Titel/Fortschritt bleiben dabei erhalten).
 - Mitglied tippt auf ein Feld → **"Als erledigt einreichen"** → Status
   wechselt auf *wartet auf Freigabe*.
 - Admin sieht das im Bereich **Freigaben** und kann bestätigen oder ablehnen.
@@ -101,6 +110,9 @@ Am einfachsten mit [Vercel](https://vercel.com):
   zurücknehmen, falls sich ein Admin geirrt hat.
 - Volle Reihen, Spalten oder Diagonalen werden automatisch als
   "🏆 Bingo-Linie" gezählt.
+- Im Bereich **Team** sehen alle Mitglieder die Boards der anderen (nur
+  ansehen, nicht bearbeiten) und können auf ein Profil klicken, um das
+  volle Board dieser Person zu sehen.
 
 ## Projektstruktur
 
@@ -111,7 +123,10 @@ src/
   components/                Navbar, BingoCell, Modal, Route-Guards
   pages/Login.tsx             Anmeldung / Registrierung
   pages/Board.tsx             Eigenes Bingo-Feld
+  pages/Team.tsx               Team-Übersicht (Boards aller Mitglieder)
+  pages/TeamMemberProfile.tsx Board eines einzelnen Mitglieds ansehen
   pages/Admin.tsx             Freigaben, Pool & Mitglieder-Boards verwalten
+  lib/bingo.ts                 Grid-Konstanten & Bingo-Linien-Erkennung
 supabase/schema.sql          Datenbank-Schema, RLS-Policies, Trigger, RPCs
 supabase/seed_pool.sql       20 Beispiel-Challenges für den Pool
 ```
